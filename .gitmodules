@@ -1,0 +1,4 @@
+[submodule "vendor/holo"]
+	path = vendor/holo
+	url = https://github.com/evlaV/holo.git
+	shallow = true

@@ -1,0 +1,23 @@
+#!/bin/bash
+
+PD_THRESH=-75
+TOGGLES=/usr/local/lib/nm-steam-frame-low-latency/holo-realtek-firmware-toggles
+
+props="$(udevadm info -q property -p "/sys/class/net/$1" 2>/dev/null)"
+grep -qx ID_VENDOR_ID=28de <<<"$props" && grep -qx ID_MODEL_ID=2432 <<<"$props" || exit 0
+
+exec > >(logger -t steam-frame-low-latency) 2>&1
+echo "$2 $1"
+
+case "$2" in
+    up)
+        "$TOGGLES" -i "$1" set-low-latency-mode on
+        [[ $PD_THRESH == -75 ]] || "$TOGGLES" -i "$1" set-pd-thresh "$PD_THRESH"
+        id="$(wpa_cli -i "$1" status | sed -n 's/^id=//p')"
+        [[ "$(wpa_cli -i "$1" set_network "${id:-0}" bgscan '""')" == OK ]] || echo "failed to disable bgscan"
+        ;;
+    pre-down|down)
+        "$TOGGLES" -i "$1" reset
+        ;;
+esac
+exit 0

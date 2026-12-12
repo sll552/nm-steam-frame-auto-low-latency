@@ -1,0 +1,88 @@
+Subject: [PATCH] holo-realtek-firmware-toggles: fix iface resolution, add -i, safe reset
+
+- Fix p2p filter: it ran on the full path, so WLAN_NAME held two names
+  https://github.com/ValveSoftware/SteamOS/issues/2983
+- Skip `iw set bitrates` when not associated, it oopses rtw89 and wedges RTNL
+  https://github.com/ValveSoftware/SteamVR-for-Linux/issues/946
+- Add `-i <iface>` to act on a single adapter; recursive calls use it (no N^2)
+- reset: continue after a failing step
+
+---
+--- a/holo-realtek-firmware-toggles/holo-realtek-firmware-toggles
++++ b/holo-realtek-firmware-toggles/holo-realtek-firmware-toggles
+@@ -15,7 +15,12 @@
+ 
+ # Gett list of `rtw89` directories in `/sys/kernel/debug`.  We store in an array
+ # because there can be more then one if someone has plugged more than one dongle in
+-mapfile -t RTW89_DEBUGFS_DIRS < <(find /sys/kernel/debug/ieee80211 -name rtw89 -type d)
++DEBUGFS_ROOT=/sys/kernel/debug/ieee80211
++if [[ "${1:-}" == "-i" ]]; then
++    DEBUGFS_ROOT="${DEBUGFS_ROOT}/$(cat "/sys/class/net/${2:?}/phy80211/name")"
++    shift 2
++fi
++mapfile -t RTW89_DEBUGFS_DIRS < <(find "${DEBUGFS_ROOT}" -name rtw89 -type d)
+ 
+ if [[ "${#RTW89_DEBUGFS_DIRS[@]}" == "0" ]]; then
+     echo "No realtek dongles found, or driver too old!" >&2
+@@ -184,7 +189,7 @@
+ for DEBUGFS_DIR in "${RTW89_DEBUGFS_DIRS[@]}"; do
+     PHY_NAME="$(basename "$(dirname "${DEBUGFS_DIR}" )" )"
+     LED_DIR="/sys/class/leds/rtw89-${PHY_NAME}-multicolor"
+-    WLAN_NAME="$(basename "$(compgen -G "$(dirname "${DEBUGFS_DIR}")/netdev:*" | grep -E -v -- '(^|-)p2p(-|$)' | cut -d: -f2-)" )"
++    WLAN_NAME="$(compgen -G "$(dirname "${DEBUGFS_DIR}")/netdev:*" | sed 's|.*/netdev:||' | grep -Ev '^p2p-' | head -n1)"
+ 
+     # Load the current state
+     parse_disable_dm "${DEBUGFS_DIR}/disable_dm"
+@@ -196,17 +201,17 @@
+             fi
+             case "$(boolify "${2}")" in
+                 1)
+-                    "$0" set-feature HW_SCAN off
+-                    "$0" set-amsdu off
+-                    "$0" set-mcs-rates 0-9
+-                    "$0" set-powersave off
+-                    "$0" set-pd-thresh -75
++                    "$0" -i "${WLAN_NAME}" set-feature HW_SCAN off
++                    "$0" -i "${WLAN_NAME}" set-amsdu off
++                    "$0" -i "${WLAN_NAME}" set-mcs-rates 0-9
++                    "$0" -i "${WLAN_NAME}" set-powersave off
++                    "$0" -i "${WLAN_NAME}" set-pd-thresh -75
+ 
+ 		    # Don't need to do this anymore, we're setting it AP-side now.
+                     #"$0" set-aggressive-edca on
+                     ;;
+                 0)
+-                    "$0" reset
++                    "$0" -i "${WLAN_NAME}" reset
+                     ;;
+             esac
+             ;;
+@@ -232,6 +237,11 @@
+             # Usually something like "0-9", but empty means default
+             MCS_RATES="${2:-}"
+ 
++            if ! iw dev "${WLAN_NAME}" link | grep -q '^Connected to'; then
++                echo "${WLAN_NAME} not associated, skipping set-mcs-rates" >&2
++                continue
++            fi
++
+             if [[ -z "${MCS_RATES}" ]]; then
+                 # Reset to default, ignore failure
+                 iw dev "${WLAN_NAME}" set bitrates 2>/dev/null || true
+@@ -315,11 +325,11 @@
+             ;;
+         reset)
+             echo "0x00" > "${DEBUGFS_DIR}/disable_dm"
+-            "$0" set-pd-thresh 0
+-            "$0" set-aggressive-edca disable
+-            "$0" set-powersave on
+-            "$0" set-amsdu on
+-            "$0" set-mcs-rates
++            "$0" -i "${WLAN_NAME}" set-pd-thresh 0 || true
++            "$0" -i "${WLAN_NAME}" set-aggressive-edca disable || true
++            "$0" -i "${WLAN_NAME}" set-powersave on || true
++            "$0" -i "${WLAN_NAME}" set-amsdu on || true
++            "$0" -i "${WLAN_NAME}" set-mcs-rates || true
+             ;;
+         *)
+             print_usage
